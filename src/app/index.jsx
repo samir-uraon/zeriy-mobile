@@ -7,6 +7,8 @@ import React, {
   useEffect,
 } from "react";
 
+import NetInfo from "@react-native-community/netinfo";
+
 import {
   StyleSheet,
   View,
@@ -17,6 +19,7 @@ import {
   Text,
   ActivityIndicator,
   Animated,
+  TouchableOpacity,
 } from "react-native";
 
 import { WebView } from "react-native-webview";
@@ -25,8 +28,15 @@ import * as WebBrowser from "expo-web-browser";
 import * as Linking from "expo-linking";
 import { useLocalSearchParams } from "expo-router";
 import * as Notifications from "expo-notifications";
+import * as SplashScreen from "expo-splash-screen";
 
 import { registerForPushNotifications } from "../../lib/notifications";
+
+// ==========================================
+// INITIAL CONFIGURATION
+// ==========================================
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -44,7 +54,7 @@ WebBrowser.maybeCompleteAuthSession();
 // CONFIGURATION
 // ==========================================
 
-const WEBSITE_URL = "https://zeriy.vercel.app";
+const WEBSITE_URL = "https://zeriy.com";
 const MOBILE_LOGIN_URL = `${WEBSITE_URL}/mobile-login`;
 
 const AUTH_CALLBACK_URL = Linking.createURL("auth/callback");
@@ -54,24 +64,28 @@ const SPLASH_BACKGROUND = "#080824";
 
 const processedCodes = new Set();
 
+const LOCATION_TIMEOUT = 25000;
+
 // ==========================================
-// EXTERNAL LINKS
+// HELPER FUNCTIONS
 // ==========================================
 
 const isMapsUrl = (url) =>
-  (/^https?:\/\/(www\.)?google\.[a-z.]+\/maps/i.test(url) ||
+  (
+    /^https?:\/\/(www\.)?google\.[a-z.]+\/maps/i.test(url) ||
     /^https?:\/\/maps\.google\.[a-z.]+/i.test(url) ||
-    /^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(url)) &&
-  !/\/maps\/embed/i.test(url);
+    /^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(url)
+  ) && !/\/maps\/embed/i.test(url);
 
 const intentToHttps = (url) => {
-  const m = url.match(/^intent:\/\/(.*?)#Intent;(.*)$/i);
+  const match = url.match(/^intent:\/\/(.*?)#Intent;(.*?)$/i);
 
-  if (!m) return null;
+  if (!match) return null;
 
-  const scheme = (m[2].match(/scheme=([^;]+)/) || [])[1] || "https";
+  const scheme =
+    (match[2].match(/scheme=([^;]+)/) || [])[1] || "https";
 
-  return `${scheme}://${m[1]}`;
+  return `${scheme}://${match[1]}`;
 };
 
 const openExternal = async (rawUrl) => {
@@ -83,8 +97,8 @@ const openExternal = async (rawUrl) => {
 
   try {
     await Linking.openURL(url);
-  } catch (e) {
-    console.log("Could not open external URL:", url, e);
+  } catch (error) {
+    console.log("Could not open external URL:", url, error);
 
     Alert.alert(
       "Unable to open",
@@ -93,19 +107,27 @@ const openExternal = async (rawUrl) => {
   }
 };
 
+// Safely send native results to the website.
+const injectWebsiteEvent = (webView, eventName, detail) => {
+  const payload = JSON.stringify(detail);
+
+  const safeEventName = JSON.stringify(eventName);
+
+  webView?.injectJavaScript(`
+    window.dispatchEvent(
+      new CustomEvent(${safeEventName}, {
+        detail: ${payload}
+      })
+    );
+    true;
+  `);
+};
+
 // ==========================================
 // MAIN COMPONENT
 // ==========================================
 
 export default function HomeScreen() {
-  const [showSplash, setShowSplash] = useState(true);
-  const [canGoBack, setCanGoBack] = useState(false);
-  const [authLoading, setAuthLoading] = useState(false);
-
-  const [source, setSource] = useState({
-    uri: WEBSITE_URL,
-  });
-
   const routeParams = useLocalSearchParams();
 
   const webViewRef = useRef(null);
@@ -113,10 +135,26 @@ export default function HomeScreen() {
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const splashHidden = useRef(false);
 
+  const previousOffline = useRef(false);
+
   const loginInProgress = useRef(false);
   const exchangeInProgress = useRef(false);
   const exchangeTimer = useRef(null);
   const exchangeNavigationSeen = useRef(false);
+
+  const [showSplash, setShowSplash] = useState(true);
+  const [canGoBack, setCanGoBack] = useState(false);
+
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [webViewFailed, setWebViewFailed] = useState(false);
+
+  const [isOffline, setIsOffline] = useState(false);
+  const [checkingConnection, setCheckingConnection] = useState(false);
+
+  const [source, setSource] = useState({
+    uri: WEBSITE_URL,
+  });
 
   // ==========================================
   // HIDE SPLASH
@@ -137,6 +175,12 @@ export default function HomeScreen() {
       }
     });
   }, [fadeAnim]);
+
+  useEffect(() => {
+    SplashScreen.hideAsync().catch((error) => {
+      console.log("Native splash hide error:", error);
+    });
+  }, []);
 
   // ==========================================
   // SESSION EXCHANGE
@@ -165,6 +209,8 @@ export default function HomeScreen() {
         exchangeInProgress.current = false;
         exchangeNavigationSeen.current = false;
 
+        exchangeTimer.current = null;
+
         setAuthLoading(false);
 
         Alert.alert(
@@ -180,7 +226,67 @@ export default function HomeScreen() {
   }, []);
 
   // ==========================================
-  // ROUTE PARAMS
+  // INTERNET CONNECTION
+  // ==========================================
+
+  useEffect(() => {
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      const offline =
+        state.isConnected === false ||
+        state.isInternetReachable === false;
+
+      setIsOffline(offline);
+
+      if (previousOffline.current && !offline) {
+        setWebViewFailed(false);
+
+        setTimeout(() => {
+          webViewRef.current?.reload();
+        }, 300);
+      }
+
+      previousOffline.current = offline;
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // ==========================================
+  // RETRY CONNECTION
+  // ==========================================
+
+  const handleRetryConnection = async () => {
+    if (checkingConnection) return;
+
+    setCheckingConnection(true);
+
+    try {
+      const state = await NetInfo.fetch();
+
+      const offline =
+        state.isConnected === false ||
+        state.isInternetReachable === false;
+
+      setIsOffline(offline);
+
+      if (!offline) {
+        setWebViewFailed(false);
+        webViewRef.current?.reload();
+      } else {
+        Alert.alert(
+          "No Internet",
+          "Please check your Wi-Fi or mobile data and try again."
+        );
+      }
+    } catch (error) {
+      setIsOffline(true);
+    } finally {
+      setCheckingConnection(false);
+    }
+  };
+
+  // ==========================================
+  // ROUTE PARAMETERS
   // ==========================================
 
   useEffect(() => {
@@ -189,7 +295,7 @@ export default function HomeScreen() {
     if (code) {
       performSessionExchange(String(code));
     }
-  }, [routeParams, performSessionExchange]);
+  }, [routeParams?.code, routeParams?.auth_code, performSessionExchange]);
 
   // ==========================================
   // DEEP LINKS
@@ -210,8 +316,8 @@ export default function HomeScreen() {
           performSessionExchange(String(code));
           return;
         }
-      } catch (e) {
-        console.log("Deep link parse error:", e);
+      } catch (error) {
+        console.log("Deep link parse error:", error);
       }
 
       const match = event.url.match(
@@ -219,9 +325,11 @@ export default function HomeScreen() {
       );
 
       if (match?.[1]) {
-        performSessionExchange(
-          decodeURIComponent(match[1])
-        );
+        try {
+          performSessionExchange(decodeURIComponent(match[1]));
+        } catch {
+          console.log("Invalid authentication code.");
+        }
       }
     };
 
@@ -230,11 +338,13 @@ export default function HomeScreen() {
       handleUrlEvent
     );
 
-    Linking.getInitialURL().then((url) => {
-      if (url) {
-        handleUrlEvent({ url });
-      }
-    });
+    Linking.getInitialURL()
+      .then((url) => {
+        if (url) handleUrlEvent({ url });
+      })
+      .catch((error) => {
+        console.log("Initial URL error:", error);
+      });
 
     return () => subscription.remove();
   }, [performSessionExchange]);
@@ -269,8 +379,8 @@ export default function HomeScreen() {
           code =
             parsed.queryParams?.code ||
             parsed.queryParams?.auth_code;
-        } catch (e) {
-          console.log("Login URL parse error:", e);
+        } catch (error) {
+          console.log("Login URL parse error:", error);
         }
 
         if (!code) {
@@ -285,7 +395,16 @@ export default function HomeScreen() {
 
         if (code) {
           performSessionExchange(String(code));
+        } else {
+          setAuthLoading(false);
+
+          Alert.alert(
+            "Login failed",
+            "Authentication code was not received."
+          );
         }
+      } else {
+        setAuthLoading(false);
       }
     } catch (error) {
       console.error("Google login error:", error);
@@ -300,30 +419,126 @@ export default function HomeScreen() {
       }
     } finally {
       loginInProgress.current = false;
-
-      setTimeout(() => {
-        if (!exchangeInProgress.current) {
-          setAuthLoading(false);
-        }
-      }, 1500);
     }
   }, [performSessionExchange]);
 
   // ==========================================
-  // WEBSITE MESSAGE
+  // GPS LOCATION HANDLER
+  // ==========================================
+
+  const getNativeLocation = useCallback(async (requestId) => {
+    const sendLocationResult = (result) => {
+      injectWebsiteEvent(
+        webViewRef.current,
+        "zeriy:native-location",
+        {
+          requestId,
+          ...result,
+        }
+      );
+    };
+
+    try {
+      // STEP 1: CHECK LOCATION PERMISSION
+
+      let permission =
+        await Location.getForegroundPermissionsAsync();
+
+      if (permission.status !== "granted") {
+        permission =
+          await Location.requestForegroundPermissionsAsync();
+      }
+
+      if (permission.status !== "granted") {
+        throw new Error(
+          "Location permission denied. Please allow location access in your phone settings."
+        );
+      }
+
+      // STEP 2: CHECK GPS SERVICES
+
+      let servicesEnabled =
+        await Location.hasServicesEnabledAsync();
+
+      // STEP 3: ASK ANDROID TO ENABLE LOCATION SERVICES
+
+      if (!servicesEnabled) {
+        try {
+          await Location.enableNetworkProviderAsync();
+        } catch (error) {
+          console.log(
+            "Location services prompt cancelled:",
+            error
+          );
+        }
+
+        servicesEnabled =
+          await Location.hasServicesEnabledAsync();
+      }
+
+      if (!servicesEnabled) {
+        throw new Error(
+          "GPS is turned off. Please enable Location Services on your phone."
+        );
+      }
+
+      // STEP 4: GET CURRENT LOCATION
+
+      const position = await Promise.race([
+        Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        }),
+
+        new Promise((_, reject) => {
+          setTimeout(() => {
+            reject(
+              new Error(
+                "Location request timed out. Please try again."
+              )
+            );
+          }, LOCATION_TIMEOUT);
+        }),
+      ]);
+
+      // STEP 5: RETURN LOCATION TO WEBSITE
+
+      sendLocationResult({
+        success: true,
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+        timestamp: position.timestamp,
+      });
+
+    } catch (error) {
+      console.error("Native GPS error:", error);
+
+      sendLocationResult({
+        success: false,
+        error:
+          error.message ||
+          "Unable to get current location.",
+      });
+    }
+  }, []);
+
+  // ==========================================
+  // WEBSITE MESSAGE HANDLER
   // ==========================================
 
   const handleWebViewMessage = useCallback(
     async (event) => {
       const message = event.nativeEvent.data;
 
-      // Google Login
+      // GOOGLE LOGIN
+
       if (message === "ZERIY_GOOGLE_LOGIN") {
         handleGoogleLogin();
         return;
       }
 
-      // Native Push Notification
+      // NATIVE PUSH NOTIFICATION
+
       if (message === "ZERIY_REGISTER_PUSH") {
         try {
           const token = await registerForPushNotifications();
@@ -334,33 +549,27 @@ export default function HomeScreen() {
             );
           }
 
-          webViewRef.current?.injectJavaScript(`
-            window.dispatchEvent(
-              new CustomEvent("ZERIY_PUSH_TOKEN", {
-                detail: ${JSON.stringify(token)}
-              })
-            );
-            true;
-          `);
+          injectWebsiteEvent(
+            webViewRef.current,
+            "ZERIY_PUSH_TOKEN",
+            token
+          );
+
         } catch (error) {
           console.error("Native push error:", error);
 
-          webViewRef.current?.injectJavaScript(`
-            window.dispatchEvent(
-              new CustomEvent("ZERIY_PUSH_ERROR", {
-                detail: ${JSON.stringify(
-                  error.message || "Push registration failed"
-                )}
-              })
-            );
-            true;
-          `);
+          injectWebsiteEvent(
+            webViewRef.current,
+            "ZERIY_PUSH_ERROR",
+            error.message || "Push registration failed"
+          );
         }
 
         return;
       }
 
-      // GPS REQUEST
+      // GPS LOCATION REQUEST
+
       let payload;
 
       try {
@@ -369,76 +578,13 @@ export default function HomeScreen() {
         return;
       }
 
-      if (
-        payload?.type !== "ZERIY_GET_CURRENT_LOCATION"
-      ) {
+      if (payload?.type !== "ZERIY_GET_CURRENT_LOCATION") {
         return;
       }
 
-      // Send GPS result to website
-      const sendLocationResult = (result) => {
-        webViewRef.current?.injectJavaScript(`
-          window.dispatchEvent(
-            new CustomEvent("zeriy:native-location", {
-              detail: ${JSON.stringify({
-                requestId: payload.requestId,
-                ...result,
-              })}
-            })
-          );
-          true;
-        `);
-      };
-
-      try {
-        let { status } =
-          await Location.getForegroundPermissionsAsync();
-
-        if (status !== "granted") {
-          const permission =
-            await Location.requestForegroundPermissionsAsync();
-
-          status = permission.status;
-        }
-
-        if (status !== "granted") {
-          throw new Error(
-            "Please allow location permission."
-          );
-        }
-
-        const servicesEnabled =
-          await Location.hasServicesEnabledAsync();
-
-        if (!servicesEnabled) {
-          throw new Error(
-            "Please turn on Location/GPS on your phone."
-          );
-        }
-
-        const position =
-          await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.High,
-          });
-
-        sendLocationResult({
-          success: true,
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-        });
-      } catch (error) {
-        console.error("Native GPS error:", error);
-
-        sendLocationResult({
-          success: false,
-          error:
-            error.message ||
-            "Unable to get current location.",
-        });
-      }
+      await getNativeLocation(payload.requestId);
     },
-    [handleGoogleLogin]
+    [handleGoogleLogin, getNativeLocation]
   );
 
   // ==========================================
@@ -449,21 +595,20 @@ export default function HomeScreen() {
     (request) => {
       const { url } = request;
 
-      // Keep embedded content inside WebView
       if (request.isTopFrame === false) {
         return true;
       }
 
-      // Allow authentication exchange
+      // Allow authentication exchange.
+
       if (url.includes("mobile-auth/exchange")) {
         return true;
       }
 
-      // External/non-web links
+      // Handle non-web links.
+
       if (!/^https?:\/\//i.test(url)) {
-        if (
-          /^(about:|data:|blob:|javascript:)/i.test(url)
-        ) {
+        if (/^(about:|data:|blob:|javascript:)/i.test(url)) {
           return true;
         }
 
@@ -471,13 +616,15 @@ export default function HomeScreen() {
         return false;
       }
 
-      // Google Maps
+      // Google Maps.
+
       if (isMapsUrl(url)) {
         openExternal(url);
         return false;
       }
 
-      // Google OAuth
+      // Google OAuth.
+
       if (
         url.includes("accounts.google.com") ||
         (
@@ -498,45 +645,39 @@ export default function HomeScreen() {
   // NAVIGATION STATE
   // ==========================================
 
-  const handleNavigationChange = useCallback(
-    (navState) => {
-      setCanGoBack(navState.canGoBack);
+  const handleNavigationChange = useCallback((navState) => {
+    setCanGoBack(navState.canGoBack);
 
-      const url = navState.url || "";
+    const url = navState.url || "";
 
-      const isExchangeUrl = url.includes(
-        "mobile-auth/exchange"
-      );
+    const isExchangeUrl = url.includes(
+      "mobile-auth/exchange"
+    );
 
-      if (
-        exchangeInProgress.current &&
-        isExchangeUrl
-      ) {
-        exchangeNavigationSeen.current = true;
+    if (
+      exchangeInProgress.current &&
+      isExchangeUrl
+    ) {
+      exchangeNavigationSeen.current = true;
+    }
+
+    if (
+      exchangeInProgress.current &&
+      exchangeNavigationSeen.current &&
+      url.startsWith(WEBSITE_URL) &&
+      !isExchangeUrl
+    ) {
+      exchangeInProgress.current = false;
+      exchangeNavigationSeen.current = false;
+
+      if (exchangeTimer.current) {
+        clearTimeout(exchangeTimer.current);
+        exchangeTimer.current = null;
       }
 
-      if (
-        exchangeInProgress.current &&
-        (
-          exchangeNavigationSeen.current ||
-          !isExchangeUrl
-        ) &&
-        url.startsWith(WEBSITE_URL) &&
-        !isExchangeUrl
-      ) {
-        exchangeInProgress.current = false;
-        exchangeNavigationSeen.current = false;
-
-        if (exchangeTimer.current) {
-          clearTimeout(exchangeTimer.current);
-          exchangeTimer.current = null;
-        }
-
-        setAuthLoading(false);
-      }
-    },
-    []
-  );
+      setAuthLoading(false);
+    }
+  }, []);
 
   // ==========================================
   // WEBVIEW LOAD END
@@ -544,6 +685,7 @@ export default function HomeScreen() {
 
   const handleLoadEnd = useCallback(() => {
     hideSplash();
+    setWebViewFailed(false);
   }, [hideSplash]);
 
   // ==========================================
@@ -557,8 +699,8 @@ export default function HomeScreen() {
         event.nativeEvent
       );
 
-      // Hide splash if initial website loading fails
       hideSplash();
+      setWebViewFailed(true);
 
       if (exchangeInProgress.current) {
         exchangeInProgress.current = false;
@@ -637,7 +779,7 @@ export default function HomeScreen() {
   }, [canGoBack]);
 
   // ==========================================
-  // NATIVE PUSH NOTIFICATION TAP HANDLING
+  // PUSH NOTIFICATION TAP HANDLING
   // ==========================================
 
   useEffect(() => {
@@ -709,23 +851,25 @@ export default function HomeScreen() {
         style={styles.safeArea}
         edges={["top"]}
       >
+        {/* MAIN WEBSITE WEBVIEW */}
+
         <WebView
           ref={webViewRef}
           source={source}
           style={styles.webview}
 
-          javaScriptEnabled={true}
-          domStorageEnabled={true}
+          javaScriptEnabled
+          domStorageEnabled
 
-          sharedCookiesEnabled={true}
-          thirdPartyCookiesEnabled={true}
+          sharedCookiesEnabled
+          thirdPartyCookiesEnabled
 
-          allowsBackForwardNavigationGestures={true}
+          allowsBackForwardNavigationGestures
           setSupportMultipleWindows={false}
 
           originWhitelist={["*"]}
           mixedContentMode="never"
-          cacheEnabled={true}
+          cacheEnabled
 
           onMessage={handleWebViewMessage}
 
@@ -741,13 +885,71 @@ export default function HomeScreen() {
           onError={handleWebViewError}
           onHttpError={handleHttpError}
 
-          geolocationEnabled={true}
+          geolocationEnabled
         />
+
+        {/* OFFLINE SCREEN */}
+
+        {isOffline && !showSplash && (
+          <View style={styles.offlineScreen}>
+            <View style={styles.offlineContent}>
+              <View style={styles.offlineIconCircle}>
+                <Text style={styles.offlineIcon}>⌁</Text>
+                <Text style={styles.offlineCross}>×</Text>
+              </View>
+
+              <Text style={styles.offlineTitle}>
+                You're Offline
+              </Text>
+
+              <Text style={styles.offlineDescription}>
+                Oops! It looks like your internet connection
+                is unavailable. Please check your connection
+                and try again.
+              </Text>
+
+              <TouchableOpacity
+                style={[
+                  styles.retryButton,
+                  checkingConnection && { opacity: 0.7 },
+                ]}
+                onPress={handleRetryConnection}
+                disabled={checkingConnection}
+                activeOpacity={0.8}
+              >
+                {checkingConnection ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.retryButtonText}>
+                    Retry Connection
+                  </Text>
+                )}
+              </TouchableOpacity>
+
+              <Text style={styles.offlineFooter}>
+                ZERIY
+              </Text>
+
+              <Text style={styles.offlineTagline}>
+                Made Simpler & Much Faster
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {/* AUTH LOADING */}
+
+        {authLoading && (
+          <View style={styles.authLoading}>
+            <ActivityIndicator
+              size="large"
+              color={PRIMARY_COLOR}
+            />
+          </View>
+        )}
       </SafeAreaView>
 
-      {/* =====================================
-          ZERIY CUSTOM SPLASH SCREEN
-      ===================================== */}
+      {/* CUSTOM SPLASH SCREEN */}
 
       {showSplash && (
         <Animated.View
@@ -764,8 +966,12 @@ export default function HomeScreen() {
             resizeMode="contain"
           />
 
+          <Text style={styles.splashBrand}>
+            ZERIY
+          </Text>
+
           <Text style={styles.tagline}>
-            Made Simple Much Faster
+            Made Simpler & Much Faster
           </Text>
 
           <ActivityIndicator
@@ -800,41 +1006,151 @@ const styles = StyleSheet.create({
   },
 
   // SPLASH SCREEN
+
   splashScreen: {
     position: "absolute",
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-
-    backgroundColor: "#080824",
-
+    backgroundColor: SPLASH_BACKGROUND,
     justifyContent: "center",
     alignItems: "center",
-
     zIndex: 9999,
     elevation: 9999,
   },
 
-  // LOGO
   logo: {
     width: 180,
     height: 180,
     borderRadius: 40,
-    marginBottom: 18,
+    marginBottom: 12,
   },
 
-  // TAGLINE
-  tagline: {
-    fontSize: 17,
-    fontWeight: "600",
+  splashBrand: {
+    fontSize: 27,
+    fontWeight: "900",
     color: "#FFFFFF",
+    letterSpacing: 4,
+    marginBottom: 8,
+  },
+
+  tagline: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#A5A3C7",
     letterSpacing: 0.8,
     textAlign: "center",
   },
 
-  // LOADING SPINNER
   splashLoader: {
-    marginTop: 25,
+    marginTop: 30,
+  },
+
+  // OFFLINE SCREEN
+
+  offlineScreen: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: SPLASH_BACKGROUND,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 30,
+    zIndex: 100,
+    elevation: 100,
+  },
+
+  offlineContent: {
+    width: "100%",
+    alignItems: "center",
+  },
+
+  offlineIconCircle: {
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    backgroundColor: "#19153D",
+    borderWidth: 1,
+    borderColor: "#39306C",
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 30,
+  },
+
+  offlineIcon: {
+    fontSize: 65,
+    color: "#A78BFA",
+    fontWeight: "bold",
+  },
+
+  offlineCross: {
+    position: "absolute",
+    right: 23,
+    top: 20,
+    color: "#FF6B6B",
+    fontSize: 28,
+    fontWeight: "bold",
+  },
+
+  offlineTitle: {
+    color: "#FFFFFF",
+    fontSize: 28,
+    fontWeight: "800",
+    marginBottom: 14,
+  },
+
+  offlineDescription: {
+    color: "#A5A3C7",
+    fontSize: 15,
+    lineHeight: 24,
+    textAlign: "center",
+    marginBottom: 32,
+  },
+
+  retryButton: {
+    width: "100%",
+    height: 54,
+    backgroundColor: PRIMARY_COLOR,
+    borderRadius: 14,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+
+  retryButtonText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+
+  offlineFooter: {
+    color: "#FFFFFF",
+    fontSize: 17,
+    fontWeight: "800",
+    letterSpacing: 2,
+    marginTop: 45,
+  },
+
+  offlineTagline: {
+    color: "#777393",
+    fontSize: 11,
+    marginTop: 8,
+  },
+
+  // AUTH LOADING
+
+  authLoading: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "rgba(8, 8, 36, 0.45)",
+    justifyContent: "center",
+    alignItems: "center",
+    zIndex: 200,
+    elevation: 200,
   },
 });

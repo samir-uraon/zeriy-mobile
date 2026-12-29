@@ -1,5 +1,5 @@
 
-name: Build Zeriy Android APK
+name: Build Zeriy Android APK and AAB
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Android APK and AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -30,6 +30,11 @@ jobs:
         run: npm install -g eas-cli
 
       - name: Build APK
-        run: eas build --platform android --profile preview --non-interactive
+        run: eas build --platform android --profile preview --non-interactive --wait
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Build AAB
+        run: eas build --platform android --profile production --non-interactive --wait
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
