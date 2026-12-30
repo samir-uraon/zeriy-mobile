@@ -1,4 +1,3 @@
-
 import * as Location from "expo-location";
 import React, {
   useState,
@@ -32,10 +31,6 @@ import * as SplashScreen from "expo-splash-screen";
 
 import { registerForPushNotifications } from "../../lib/notifications";
 
-// ==========================================
-// INITIAL CONFIGURATION
-// ==========================================
-
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 Notifications.setNotificationHandler({
@@ -50,11 +45,7 @@ Notifications.setNotificationHandler({
 
 WebBrowser.maybeCompleteAuthSession();
 
-// ==========================================
-// CONFIGURATION
-// ==========================================
-
-const WEBSITE_URL = "https://zeriy.com";
+const WEBSITE_URL = "https://www.zeriy.com";
 const MOBILE_LOGIN_URL = `${WEBSITE_URL}/mobile-login`;
 
 const AUTH_CALLBACK_URL = Linking.createURL("auth/callback");
@@ -65,10 +56,6 @@ const SPLASH_BACKGROUND = "#080824";
 const processedCodes = new Set();
 
 const LOCATION_TIMEOUT = 25000;
-
-// ==========================================
-// HELPER FUNCTIONS
-// ==========================================
 
 const isMapsUrl = (url) =>
   (
@@ -107,10 +94,8 @@ const openExternal = async (rawUrl) => {
   }
 };
 
-// Safely send native results to the website.
 const injectWebsiteEvent = (webView, eventName, detail) => {
   const payload = JSON.stringify(detail);
-
   const safeEventName = JSON.stringify(eventName);
 
   webView?.injectJavaScript(`
@@ -122,10 +107,6 @@ const injectWebsiteEvent = (webView, eventName, detail) => {
     true;
   `);
 };
-
-// ==========================================
-// MAIN COMPONENT
-// ==========================================
 
 export default function HomeScreen() {
   const routeParams = useLocalSearchParams();
@@ -156,10 +137,6 @@ export default function HomeScreen() {
     uri: WEBSITE_URL,
   });
 
-  // ==========================================
-  // HIDE SPLASH
-  // ==========================================
-
   const hideSplash = useCallback(() => {
     if (splashHidden.current) return;
 
@@ -181,10 +158,6 @@ export default function HomeScreen() {
       console.log("Native splash hide error:", error);
     });
   }, []);
-
-  // ==========================================
-  // SESSION EXCHANGE
-  // ==========================================
 
   const performSessionExchange = useCallback((code) => {
     if (!code || processedCodes.has(code)) return;
@@ -225,10 +198,6 @@ export default function HomeScreen() {
     });
   }, []);
 
-  // ==========================================
-  // INTERNET CONNECTION
-  // ==========================================
-
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
       const offline =
@@ -250,10 +219,6 @@ export default function HomeScreen() {
 
     return () => unsubscribe();
   }, []);
-
-  // ==========================================
-  // RETRY CONNECTION
-  // ==========================================
 
   const handleRetryConnection = async () => {
     if (checkingConnection) return;
@@ -285,10 +250,6 @@ export default function HomeScreen() {
     }
   };
 
-  // ==========================================
-  // ROUTE PARAMETERS
-  // ==========================================
-
   useEffect(() => {
     const code = routeParams?.code || routeParams?.auth_code;
 
@@ -296,10 +257,6 @@ export default function HomeScreen() {
       performSessionExchange(String(code));
     }
   }, [routeParams?.code, routeParams?.auth_code, performSessionExchange]);
-
-  // ==========================================
-  // DEEP LINKS
-  // ==========================================
 
   useEffect(() => {
     const handleUrlEvent = (event) => {
@@ -348,10 +305,6 @@ export default function HomeScreen() {
 
     return () => subscription.remove();
   }, [performSessionExchange]);
-
-  // ==========================================
-  // GOOGLE LOGIN
-  // ==========================================
 
   const handleGoogleLogin = useCallback(async () => {
     if (
@@ -422,10 +375,6 @@ export default function HomeScreen() {
     }
   }, [performSessionExchange]);
 
-  // ==========================================
-  // GPS LOCATION HANDLER
-  // ==========================================
-
   const getNativeLocation = useCallback(async (requestId) => {
     const sendLocationResult = (result) => {
       injectWebsiteEvent(
@@ -439,8 +388,6 @@ export default function HomeScreen() {
     };
 
     try {
-      // STEP 1: CHECK LOCATION PERMISSION
-
       let permission =
         await Location.getForegroundPermissionsAsync();
 
@@ -455,12 +402,8 @@ export default function HomeScreen() {
         );
       }
 
-      // STEP 2: CHECK GPS SERVICES
-
       let servicesEnabled =
         await Location.hasServicesEnabledAsync();
-
-      // STEP 3: ASK ANDROID TO ENABLE LOCATION SERVICES
 
       if (!servicesEnabled) {
         try {
@@ -482,8 +425,6 @@ export default function HomeScreen() {
         );
       }
 
-      // STEP 4: GET CURRENT LOCATION
-
       const position = await Promise.race([
         Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.High,
@@ -499,8 +440,6 @@ export default function HomeScreen() {
           }, LOCATION_TIMEOUT);
         }),
       ]);
-
-      // STEP 5: RETURN LOCATION TO WEBSITE
 
       sendLocationResult({
         success: true,
@@ -522,22 +461,14 @@ export default function HomeScreen() {
     }
   }, []);
 
-  // ==========================================
-  // WEBSITE MESSAGE HANDLER
-  // ==========================================
-
   const handleWebViewMessage = useCallback(
     async (event) => {
       const message = event.nativeEvent.data;
-
-      // GOOGLE LOGIN
 
       if (message === "ZERIY_GOOGLE_LOGIN") {
         handleGoogleLogin();
         return;
       }
-
-      // NATIVE PUSH NOTIFICATION
 
       if (message === "ZERIY_REGISTER_PUSH") {
         try {
@@ -568,8 +499,6 @@ export default function HomeScreen() {
         return;
       }
 
-      // GPS LOCATION REQUEST
-
       let payload;
 
       try {
@@ -587,10 +516,6 @@ export default function HomeScreen() {
     [handleGoogleLogin, getNativeLocation]
   );
 
-  // ==========================================
-  // WEBVIEW NAVIGATION
-  // ==========================================
-
   const handleShouldStartLoadWithRequest = useCallback(
     (request) => {
       const { url } = request;
@@ -599,13 +524,9 @@ export default function HomeScreen() {
         return true;
       }
 
-      // Allow authentication exchange.
-
       if (url.includes("mobile-auth/exchange")) {
         return true;
       }
-
-      // Handle non-web links.
 
       if (!/^https?:\/\//i.test(url)) {
         if (/^(about:|data:|blob:|javascript:)/i.test(url)) {
@@ -616,14 +537,10 @@ export default function HomeScreen() {
         return false;
       }
 
-      // Google Maps.
-
       if (isMapsUrl(url)) {
         openExternal(url);
         return false;
       }
-
-      // Google OAuth.
 
       if (
         url.includes("accounts.google.com") ||
@@ -640,10 +557,6 @@ export default function HomeScreen() {
     },
     [handleGoogleLogin]
   );
-
-  // ==========================================
-  // NAVIGATION STATE
-  // ==========================================
 
   const handleNavigationChange = useCallback((navState) => {
     setCanGoBack(navState.canGoBack);
@@ -679,18 +592,10 @@ export default function HomeScreen() {
     }
   }, []);
 
-  // ==========================================
-  // WEBVIEW LOAD END
-  // ==========================================
-
   const handleLoadEnd = useCallback(() => {
     hideSplash();
     setWebViewFailed(false);
   }, [hideSplash]);
-
-  // ==========================================
-  // WEBVIEW ERROR
-  // ==========================================
 
   const handleWebViewError = useCallback(
     (event) => {
@@ -722,10 +627,6 @@ export default function HomeScreen() {
     [hideSplash]
   );
 
-  // ==========================================
-  // HTTP ERROR
-  // ==========================================
-
   const handleHttpError = useCallback((event) => {
     const { url, statusCode } = event.nativeEvent;
 
@@ -756,10 +657,6 @@ export default function HomeScreen() {
     }
   }, []);
 
-  // ==========================================
-  // ANDROID BACK BUTTON
-  // ==========================================
-
   useEffect(() => {
     const backAction = () => {
       if (canGoBack && webViewRef.current) {
@@ -777,10 +674,6 @@ export default function HomeScreen() {
 
     return () => handler.remove();
   }, [canGoBack]);
-
-  // ==========================================
-  // PUSH NOTIFICATION TAP HANDLING
-  // ==========================================
 
   useEffect(() => {
     const handleNotificationTap = (response) => {
@@ -823,10 +716,6 @@ export default function HomeScreen() {
     return () => subscription.remove();
   }, []);
 
-  // ==========================================
-  // CLEANUP
-  // ==========================================
-
   useEffect(() => {
     return () => {
       if (exchangeTimer.current) {
@@ -834,10 +723,6 @@ export default function HomeScreen() {
       }
     };
   }, []);
-
-  // ==========================================
-  // RENDER
-  // ==========================================
 
   return (
     <View style={styles.container}>
@@ -851,44 +736,31 @@ export default function HomeScreen() {
         style={styles.safeArea}
         edges={["top"]}
       >
-        {/* MAIN WEBSITE WEBVIEW */}
-
         <WebView
           ref={webViewRef}
           source={source}
           style={styles.webview}
-
           javaScriptEnabled
           domStorageEnabled
-
           sharedCookiesEnabled
           thirdPartyCookiesEnabled
-
           allowsBackForwardNavigationGestures
           setSupportMultipleWindows={false}
-
           originWhitelist={["*"]}
           mixedContentMode="never"
           cacheEnabled
-
           onMessage={handleWebViewMessage}
-
           onShouldStartLoadWithRequest={
             handleShouldStartLoadWithRequest
           }
-
           onNavigationStateChange={
             handleNavigationChange
           }
-
           onLoadEnd={handleLoadEnd}
           onError={handleWebViewError}
           onHttpError={handleHttpError}
-
           geolocationEnabled
         />
-
-        {/* OFFLINE SCREEN */}
 
         {isOffline && !showSplash && (
           <View style={styles.offlineScreen}>
@@ -937,8 +809,6 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* AUTH LOADING */}
-
         {authLoading && (
           <View style={styles.authLoading}>
             <ActivityIndicator
@@ -948,8 +818,6 @@ export default function HomeScreen() {
           </View>
         )}
       </SafeAreaView>
-
-      {/* CUSTOM SPLASH SCREEN */}
 
       {showSplash && (
         <Animated.View
@@ -985,10 +853,6 @@ export default function HomeScreen() {
   );
 }
 
-// ==========================================
-// STYLES
-// ==========================================
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -1004,8 +868,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFFFF",
   },
-
-  // SPLASH SCREEN
 
   splashScreen: {
     position: "absolute",
@@ -1046,8 +908,6 @@ const styles = StyleSheet.create({
   splashLoader: {
     marginTop: 30,
   },
-
-  // OFFLINE SCREEN
 
   offlineScreen: {
     position: "absolute",
@@ -1138,8 +998,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 8,
   },
-
-  // AUTH LOADING
 
   authLoading: {
     position: "absolute",

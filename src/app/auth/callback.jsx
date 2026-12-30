@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { View, Text, ActivityIndicator, StyleSheet } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
@@ -6,25 +6,26 @@ import * as WebBrowser from "expo-web-browser";
 export default function AuthCallbackScreen() {
   const params = useLocalSearchParams();
   const router = useRouter();
+  const handledRef = useRef(false);
 
   useEffect(() => {
+    if (handledRef.current) return;
+    handledRef.current = true;
+
     try {
       WebBrowser.maybeCompleteAuthSession();
-    } catch (e) {
+    } catch {
       // ignore
     }
 
-    const code = params.code || params.auth_code;
+    const rawCode = params.code || params.auth_code;
+    const code = Array.isArray(rawCode) ? rawCode[0] : rawCode;
 
-    // FIX 3: if the home screen is still mounted (app was in the background),
-    // just go back to it. It already receives the code through its Linking
-    // listener, so its WebView is not re-created.
     if (router.canGoBack()) {
       router.back();
       return;
     }
 
-    // Cold start (app was closed): open home and pass the code along.
     router.replace({
       pathname: "/",
       params: code ? { code: String(code) } : {},
@@ -48,7 +49,7 @@ const styles = StyleSheet.create({
   },
   text: {
     color: "#FFFFFF",
-    marginTop: 2,
+    marginTop: 12,
     fontSize: 15,
     fontWeight: "600",
   },
