@@ -45,6 +45,8 @@ Notifications.setNotificationHandler({
 
 WebBrowser.maybeCompleteAuthSession();
 
+const INITIAL_SOURCE = { uri: "https://www.zeriy.com" }; // or https://owner.zeriy.com
+
 const WEBSITE_URL = "https://www.zeriy.com";
 const MOBILE_LOGIN_URL = `${WEBSITE_URL}/mobile-login`;
 
@@ -720,29 +722,20 @@ export default function HomeScreen() {
         style={styles.safeArea}
         edges={["top"]}
       >
-        <WebView
-          ref={webViewRef}
-          source={source}
-          style={styles.webview}
-          javaScriptEnabled
-          domStorageEnabled
-          sharedCookiesEnabled
-          thirdPartyCookiesEnabled
-          allowsBackForwardNavigationGestures
-          setSupportMultipleWindows={false}
-          originWhitelist={["*"]}
-          mixedContentMode="never"
-          cacheEnabled
-          onMessage={handleWebViewMessage}
-          onShouldStartLoadWithRequest={
-            handleShouldStartLoadWithRequest
-          }
-          onNavigationStateChange={handleNavigationChange}
-          onLoadEnd={handleLoadEnd}
-          onError={handleWebViewError}
-          onHttpError={handleHttpError}
-          geolocationEnabled
-        />
+      <WebView
+  ref={webViewRef}
+  source={INITIAL_SOURCE}
+  javaScriptEnabled={true}
+  domStorageEnabled={true}
+  sharedCookiesEnabled={true}
+  thirdPartyCookiesEnabled={true}
+  cacheEnabled={true}
+  cacheMode="LOAD_DEFAULT"
+  androidLayerType="hardware"
+  setSupportMultipleWindows={false}
+  onRenderProcessGone={() => webViewRef.current?.reload()}
+  onContentProcessDidTerminate={() => webViewRef.current?.reload()}
+/>
 
         {isOffline && !showSplash && (
           <View style={styles.offlineScreen}>
