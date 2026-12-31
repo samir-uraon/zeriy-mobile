@@ -1,3 +1,4 @@
+
 import * as Location from "expo-location";
 import React, {
   useState,
@@ -45,8 +46,8 @@ Notifications.setNotificationHandler({
 
 WebBrowser.maybeCompleteAuthSession();
 
-const INITIAL_SOURCE = { uri: "https://www.zeriy.com" }; // or https://owner.zeriy.com
-
+// Keep your existing website URL.
+// For the owner portal, use: https://owner.zeriy.com
 const WEBSITE_URL = "https://www.zeriy.com";
 const MOBILE_LOGIN_URL = `${WEBSITE_URL}/mobile-login`;
 
@@ -56,13 +57,23 @@ const PRIMARY_COLOR = "#6C3CE9";
 const SPLASH_BACKGROUND = "#080824";
 
 const processedCodes = new Set();
-
 const LOCATION_TIMEOUT = 25000;
 
-const isZeriyUrl = (url = "") =>
-  /^https:\/\/(www\.)?zeriy\.com(\/|$)/i.test(url);
+const isZeriyUrl = (url = "") => {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase();
 
-const isMapsUrl = (url) =>
+    return [
+      "zeriy.com",
+      "www.zeriy.com",
+      "owner.zeriy.com",
+    ].includes(hostname);
+  } catch {
+    return false;
+  }
+};
+
+const isMapsUrl = (url = "") =>
   (
     /^https?:\/\/(www\.)?google\.[a-z.]+\/maps/i.test(url) ||
     /^https?:\/\/maps\.google\.[a-z.]+/i.test(url) ||
@@ -128,11 +139,12 @@ export default function HomeScreen() {
   const exchangeTimer = useRef(null);
   const exchangeNavigationSeen = useRef(false);
 
+  const splashTimer = useRef(null);
+
   const [showSplash, setShowSplash] = useState(true);
   const [canGoBack, setCanGoBack] = useState(false);
 
   const [authLoading, setAuthLoading] = useState(false);
-
   const [webViewFailed, setWebViewFailed] = useState(false);
 
   const [isOffline, setIsOffline] = useState(false);
@@ -142,10 +154,16 @@ export default function HomeScreen() {
     uri: WEBSITE_URL,
   });
 
+  // Hide custom splash screen.
   const hideSplash = useCallback(() => {
     if (splashHidden.current) return;
 
     splashHidden.current = true;
+
+    if (splashTimer.current) {
+      clearTimeout(splashTimer.current);
+      splashTimer.current = null;
+    }
 
     Animated.timing(fadeAnim, {
       toValue: 0,
@@ -158,11 +176,23 @@ export default function HomeScreen() {
     });
   }, [fadeAnim]);
 
+  // Hide native splash screen.
   useEffect(() => {
     SplashScreen.hideAsync().catch((error) => {
       console.log("Native splash hide error:", error);
     });
-  }, []);
+
+    // Prevent an endless custom splash if the WebView never responds.
+    splashTimer.current = setTimeout(() => {
+      hideSplash();
+    }, 20000);
+
+    return () => {
+      if (splashTimer.current) {
+        clearTimeout(splashTimer.current);
+      }
+    };
+  }, [hideSplash]);
 
   const clearExchangeState = useCallback(() => {
     exchangeInProgress.current = false;
@@ -176,6 +206,7 @@ export default function HomeScreen() {
     setAuthLoading(false);
   }, []);
 
+  // Exchange authentication code for a website session.
   const performSessionExchange = useCallback(
     (code) => {
       if (!code || processedCodes.has(code)) return;
@@ -213,6 +244,7 @@ export default function HomeScreen() {
     [clearExchangeState]
   );
 
+  // Internet connection listener.
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
       const offline =
@@ -265,14 +297,20 @@ export default function HomeScreen() {
     }
   };
 
+  // Handle authentication code from Expo Router.
   useEffect(() => {
     const code = routeParams?.code || routeParams?.auth_code;
 
     if (code) {
       performSessionExchange(String(code));
     }
-  }, [routeParams?.code, routeParams?.auth_code, performSessionExchange]);
+  }, [
+    routeParams?.code,
+    routeParams?.auth_code,
+    performSessionExchange,
+  ]);
 
+  // Handle authentication deep links.
   useEffect(() => {
     const handleUrlEvent = (event) => {
       if (!event?.url) return;
@@ -298,7 +336,9 @@ export default function HomeScreen() {
 
       if (match?.[1]) {
         try {
-          performSessionExchange(decodeURIComponent(match[1]));
+          performSessionExchange(
+            decodeURIComponent(match[1])
+          );
         } catch {
           console.log("Invalid authentication code.");
         }
@@ -321,6 +361,7 @@ export default function HomeScreen() {
     return () => subscription.remove();
   }, [performSessionExchange]);
 
+  // Google login.
   const handleGoogleLogin = useCallback(async () => {
     if (
       loginInProgress.current ||
@@ -390,6 +431,7 @@ export default function HomeScreen() {
     }
   }, [performSessionExchange]);
 
+  // Native GPS.
   const getNativeLocation = useCallback(async (requestId) => {
     const sendLocationResult = (result) => {
       injectWebsiteEvent(
@@ -440,29 +482,35 @@ export default function HomeScreen() {
         );
       }
 
-      const position = await Promise.race([
-        Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        }),
+      let timeoutId;
 
-        new Promise((_, reject) => {
-          setTimeout(() => {
-            reject(
-              new Error(
-                "Location request timed out. Please try again."
-              )
-            );
-          }, LOCATION_TIMEOUT);
-        }),
-      ]);
+      try {
+        const position = await Promise.race([
+          Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.High,
+          }),
 
-      sendLocationResult({
-        success: true,
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-        accuracy: position.coords.accuracy,
-        timestamp: position.timestamp,
-      });
+          new Promise((_, reject) => {
+            timeoutId = setTimeout(() => {
+              reject(
+                new Error(
+                  "Location request timed out. Please try again."
+                )
+              );
+            }, LOCATION_TIMEOUT);
+          }),
+        ]);
+
+        sendLocationResult({
+          success: true,
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+          timestamp: position.timestamp,
+        });
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
     } catch (error) {
       console.error("Native GPS error:", error);
 
@@ -475,6 +523,7 @@ export default function HomeScreen() {
     }
   }, []);
 
+  // Website-to-native communication.
   const handleWebViewMessage = useCallback(
     async (event) => {
       const message = event.nativeEvent.data;
@@ -529,6 +578,7 @@ export default function HomeScreen() {
     [handleGoogleLogin, getNativeLocation]
   );
 
+  // Control navigation inside the WebView.
   const handleShouldStartLoadWithRequest = useCallback(
     (request) => {
       const { url } = request;
@@ -568,6 +618,7 @@ export default function HomeScreen() {
     [handleGoogleLogin]
   );
 
+  // Track navigation and authentication exchange.
   const handleNavigationChange = useCallback(
     (navState) => {
       setCanGoBack(navState.canGoBack);
@@ -591,12 +642,14 @@ export default function HomeScreen() {
     [clearExchangeState]
   );
 
+  // Successful page load.
   const handleLoadEnd = useCallback(
     (event) => {
       hideSplash();
       setWebViewFailed(false);
 
       const url = event?.nativeEvent?.url || "";
+
       if (
         exchangeInProgress.current &&
         isZeriyUrl(url) &&
@@ -608,6 +661,11 @@ export default function HomeScreen() {
     [hideSplash, clearExchangeState]
   );
 
+  const handleLoadStart = useCallback(() => {
+    setWebViewFailed(false);
+  }, []);
+
+  // WebView network or loading error.
   const handleWebViewError = useCallback(
     (event) => {
       console.log("WebView error:", event.nativeEvent);
@@ -627,6 +685,7 @@ export default function HomeScreen() {
     [hideSplash, clearExchangeState]
   );
 
+  // HTTP error.
   const handleHttpError = useCallback(
     (event) => {
       const { url, statusCode } = event.nativeEvent;
@@ -648,6 +707,7 @@ export default function HomeScreen() {
     [clearExchangeState]
   );
 
+  // Android hardware back button.
   useEffect(() => {
     const backAction = () => {
       if (canGoBack && webViewRef.current) {
@@ -666,6 +726,7 @@ export default function HomeScreen() {
     return () => handler.remove();
   }, [canGoBack]);
 
+  // Notification tap navigation.
   useEffect(() => {
     const handleNotificationTap = (response) => {
       const data = response.notification.request.content.data;
@@ -702,10 +763,15 @@ export default function HomeScreen() {
     return () => subscription.remove();
   }, []);
 
+  // Clear timers on unmount.
   useEffect(() => {
     return () => {
       if (exchangeTimer.current) {
         clearTimeout(exchangeTimer.current);
+      }
+
+      if (splashTimer.current) {
+        clearTimeout(splashTimer.current);
       }
     };
   }, []);
@@ -722,21 +788,58 @@ export default function HomeScreen() {
         style={styles.safeArea}
         edges={["top"]}
       >
-      <WebView
-  ref={webViewRef}
-  source={INITIAL_SOURCE}
-  javaScriptEnabled={true}
-  domStorageEnabled={true}
-  sharedCookiesEnabled={true}
-  thirdPartyCookiesEnabled={true}
-  cacheEnabled={true}
-  cacheMode="LOAD_DEFAULT"
-  androidLayerType="hardware"
-  setSupportMultipleWindows={false}
-  onRenderProcessGone={() => webViewRef.current?.reload()}
-  onContentProcessDidTerminate={() => webViewRef.current?.reload()}
-/>
+        <WebView
+          ref={webViewRef}
 
+          // IMPORTANT: use state, not INITIAL_SOURCE.
+          source={source}
+
+          style={styles.webview}
+
+          originWhitelist={["http://*", "https://*"]}
+
+          javaScriptEnabled={true}
+          domStorageEnabled={true}
+
+          sharedCookiesEnabled={true}
+          thirdPartyCookiesEnabled={true}
+
+          cacheEnabled={true}
+          cacheMode="LOAD_DEFAULT"
+
+          androidLayerType="hardware"
+          mixedContentMode="never"
+
+          setSupportMultipleWindows={false}
+          javaScriptCanOpenWindowsAutomatically={true}
+
+          allowsBackForwardNavigationGestures={true}
+
+          onMessage={handleWebViewMessage}
+          onShouldStartLoadWithRequest={
+            handleShouldStartLoadWithRequest
+          }
+          onNavigationStateChange={handleNavigationChange}
+
+          onLoadStart={handleLoadStart}
+          onLoadEnd={handleLoadEnd}
+          onError={handleWebViewError}
+          onHttpError={handleHttpError}
+
+          onRenderProcessGone={() => {
+            setWebViewFailed(true);
+            hideSplash();
+            webViewRef.current?.reload();
+          }}
+
+          onContentProcessDidTerminate={() => {
+            setWebViewFailed(true);
+            hideSplash();
+            webViewRef.current?.reload();
+          }}
+        />
+
+        {/* Offline screen */}
         {isOffline && !showSplash && (
           <View style={styles.offlineScreen}>
             <View style={styles.offlineContent}>
@@ -784,6 +887,34 @@ export default function HomeScreen() {
           </View>
         )}
 
+        {/* WebView error screen */}
+        {webViewFailed && !isOffline && !showSplash && (
+          <View style={styles.errorScreen}>
+            <Text style={styles.errorTitle}>
+              Unable to load Zeriy
+            </Text>
+
+            <Text style={styles.errorDescription}>
+              Something went wrong while loading the page.
+              Please check your connection and try again.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.retryButton}
+              onPress={() => {
+                setWebViewFailed(false);
+                webViewRef.current?.reload();
+              }}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.retryButtonText}>
+                Reload Page
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Authentication loading */}
         {authLoading && (
           <View style={styles.authLoading}>
             <ActivityIndicator
@@ -794,6 +925,7 @@ export default function HomeScreen() {
         )}
       </SafeAreaView>
 
+      {/* Custom splash screen */}
       {showSplash && (
         <Animated.View
           style={[
@@ -836,7 +968,7 @@ const styles = StyleSheet.create({
 
   safeArea: {
     flex: 1,
-    backgroundColor: PRIMARY_COLOR,
+    backgroundColor: "#FFFFFF",
   },
 
   webview: {
@@ -972,6 +1104,36 @@ const styles = StyleSheet.create({
     color: "#777393",
     fontSize: 11,
     marginTop: 8,
+  },
+
+  errorScreen: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: SPLASH_BACKGROUND,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 30,
+    zIndex: 150,
+    elevation: 150,
+  },
+
+  errorTitle: {
+    color: "#FFFFFF",
+    fontSize: 25,
+    fontWeight: "800",
+    marginBottom: 14,
+    textAlign: "center",
+  },
+
+  errorDescription: {
+    color: "#A5A3C7",
+    fontSize: 15,
+    lineHeight: 24,
+    textAlign: "center",
+    marginBottom: 30,
   },
 
   authLoading: {
